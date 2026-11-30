@@ -50,6 +50,27 @@
     let catalog = null, extensionBase = "", loading = null, ready = false, loadError = "";
     let state = { ...defaults }, revision = { counter: 0, actor: instanceId }, clock = 0;
     const controlRevisions={enabled:{...revision},styleBoost:{...revision}};
+    const galleryOptions = {
+        sort: ["catalogOrder", "reverseOrder", "nameAsc", "nameDesc", "byCategory"],
+        pageSize: ["48", "24", "96", "all"],
+    };
+    const galleryPrefs = { sort: "catalogOrder", pageSize: "48" };
+    let shuffleRanks = null;
+    let thumbnailRevision = "";
+    function galleryKey(field) { return `${keys.prefs}:${field}`; }
+    function restoreGalleryPreference(field) {
+        try {
+            const value = localStorage.getItem(galleryKey(field));
+            galleryPrefs[field] = galleryOptions[field].includes(value) ? value : galleryOptions[field][0];
+            if (field === "sort") {
+                shuffleRanks = null;
+                if (value?.startsWith("[")) {
+                    const ids = JSON.parse(value);
+                    if (Array.isArray(ids) && ids.every(id => typeof id === "string")) applyShuffle(ids);
+                }
+            }
+        } catch { persistenceWarning = "storage_failed"; }
+    }
     let prefs = { cardSize: 176, drawerCardSize: 130, drawerWidth: 560, locale: "" };
     let stateWritable = true, prefsWritable = true, status = "", composing = 0, deferredState = null;
     let drawer = null, drawerOpener = null, drawerTarget = "txt2img", lastRender = 0;
@@ -133,11 +154,50 @@
     }
     function libraryItems(filter = 'all', records = loadCustomRecords().records, browsing = state) {
         const recent = recentLibraryIds(), query = browsing.query.trim().toLowerCase();
-        return [...(catalog?.presets || []), ...records].filter(item =>
+        const items = [...(catalog?.presets || []), ...records].filter(item =>
             (browsing.category === 'All' || (item.category || 'Custom') === browsing.category)
             && (!query || `${item.name} ${item.name_ja || ''} ${item.category || 'Custom'} ${item.prompt || item.text}`.toLowerCase().includes(query))
             && (filter === 'all' || (filter === 'favorites' ? isFavorite(item.id) : recent.includes(item.id)))
-        ).sort((a,b)=>filter === 'recent' ? recent.indexOf(a.id)-recent.indexOf(b.id) : 0);
+        );
+        if (shuffleRanks) return items.sort((a, b) =>
+            (shuffleRanks.get(a.id) ?? Infinity) - (shuffleRanks.get(b.id) ?? Infinity));
+        if (galleryPrefs.sort === "catalogOrder") {
+            return filter === "recent" ? items.sort((a, b) => recent.indexOf(a.id) - recent.indexOf(b.id)) : items;
+        }
+        if (galleryPrefs.sort === "reverseOrder") return items.reverse();
+        const compare = new Intl.Collator(locale(), { numeric: true, sensitivity: "base" }).compare;
+        return items.sort((a, b) => {
+            if (galleryPrefs.sort === "byCategory") {
+                const category = compare(t(a.category || "Custom"), t(b.category || "Custom"));
+                if (category) return category;
+            }
+            const names = compare(presetName(a), presetName(b));
+            return galleryPrefs.sort === "nameDesc" ? -names : names;
+        });
+    }
+    function applyShuffle(ids) {
+        shuffleRanks = new Map(ids.map((id, rank) => [id, rank]));
+        galleryPrefs.sort = "shuffled";
+    }
+    function shuffleGallery(view) {
+        const records = loadCustomRecords().records;
+        const visible = libraryItems(view.filter, records, view);
+        if (visible.length < 2) return;
+        const ids = [...catalog.presets, ...records].map(item => item.id);
+        for (let i = ids.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [ids[i], ids[j]] = [ids[j], ids[i]];
+        }
+        const matches = new Set(visible.map(item => item.id));
+        const first = ids.findIndex(id => matches.has(id));
+        if (ids[first] === visible[0].id) {
+            const second = ids.findIndex((id, i) => i > first && matches.has(id));
+            [ids[first], ids[second]] = [ids[second], ids[first]];
+        }
+        applyShuffle(ids);
+        writeJSON(galleryKey("sort"), ids);
+        view.page = 0;
+        renderAll();
     }
     function selectPreset(id) {
         if (!catalog?.presets.some(item=>item.id===id)) return;
@@ -220,7 +280,7 @@
 
     function assetUrl(relative) {
         if (!/^assets\/thumbnails\/[a-z0-9_-]+\.webp$/.test(relative)) throw new Error("invalid_asset");
-        return `${extensionBase}/${relative}`;
+        return `${extensionBase}/${relative}${thumbnailRevision ? `?v=${thumbnailRevision}` : ""}`;
     }
 
     function validateCatalog(value) {
@@ -270,6 +330,7 @@
     }
     function persistState() { readStoredControls(); if(stateWritable)writeJSON(keys.state,snapshot()); }
     function restore() {
+        Object.keys(galleryOptions).forEach(restoreGalleryPreference);
         if (!isStandalone) {
             try {
                 state.enabled = localStorage.getItem(keys.enabled) === "true";
@@ -476,6 +537,11 @@
         const receiveStorage = event => {
             if (event.key === keys.event && event.newValue) {
                 try { handleMessage(JSON.parse(event.newValue).message, "storage"); } catch { /* invalid or unrelated event */ }
+            } else if (event.key === galleryKey("sort") || event.key === galleryKey("pageSize")) {
+                restoreGalleryPreference(event.key === galleryKey("sort") ? "sort" : "pageSize");
+                renderAll();
+            } else if (event.key === galleryKey("reload") && event.newValue && ready) {
+                loadCatalog(true, false);
             } else if (event.key?.startsWith(keys.custom)) {
                 detachMissingCustom(); renderAll();
             } else if (event.key?.startsWith(keys.library) && event.newValue) {
@@ -579,6 +645,8 @@
 
     const strings = {
         en: {
+            shuffle: "Shuffle", shuffled: "Shuffled", reloadPresets: "Reload presets", reloading: "Reloading presets", presetsReloaded: "Presets reloaded", reloadFailed: "Could not reload presets. Try again.",
+            sort: "Sort by", pageSize: "Items per page", catalogOrder: "Added (oldest first)", reverseOrder: "Added (newest first)", nameAsc: "Name (A–Z)", nameDesc: "Name (Z–A)", byCategory: "Category", previousPage: "Previous", nextPage: "Next",
             subtitle: "{count} prompt effects", enabled: "Enable", preview: "Effect preview", search: "Search effects…", size: "Card size",
             favorites: "Favorites", recent: "Recent", favorite: "Favorite", favorited: "Favorited", library_filters: "Effect filter", drawer_search: "Search recent and favorites...",
             library_unreadable: "Some favorites or history records cannot be read and were preserved. Other records remain available.",
@@ -609,6 +677,8 @@
             modal_busy: "Close the other side panel or dialog before opening Prompt Effect.", resize: "Side panel width", image_missing: "Preview unavailable", popups: "Allow popups to open the picker.", language: "Language",
         },
         ja: {
+            shuffle: "シャッフル", shuffled: "ランダム順", reloadPresets: "プリセットを再読み込み", reloading: "プリセットを読み込み中", presetsReloaded: "プリセットを再読み込みしました", reloadFailed: "再読み込みできませんでした。もう一度お試しください。",
+            sort: "並び順", pageSize: "1ページの表示件数", catalogOrder: "登録順（古い順）", reverseOrder: "登録順（新しい順）", nameAsc: "名前（昇順）", nameDesc: "名前（降順）", byCategory: "カテゴリー順", previousPage: "前へ", nextPage: "次へ",
             subtitle: "エフェクト{count}件", enabled: "有効", preview: "効果プレビュー", search: "エフェクトを検索…", size: "カードサイズ",
             favorites: "お気に入り", recent: "最近使用", favorite: "お気に入り", favorited: "お気に入り済み", library_filters: "エフェクトの絞り込み", drawer_search: "最近・お気に入りを検索...",
             library_unreadable: "読めないお気に入り・履歴は保持しました。他の記録は引き続き利用できます。",
@@ -749,11 +819,31 @@
         const category = document.createElement('label'); category.className='pef-category-select';
         category.innerHTML=`<span>${locale() === 'ja' ? 'カテゴリ' : 'Category'}</span><select data-pef-field="category">${['All','Photo','Camera FX','Art','Light','Weather','Color Theme','Finish','Custom'].map(c=>`<option value="${c}">${esc(t(c))}</option>`).join('')}</select>`;
         toolbar.insertBefore(category,label.nextSibling);
+        const galleryRow = document.createElement("div");
+        galleryRow.className = "pef-library-size-row pef-gallery-controls";
+        for (const field of ["pageSize", "sort"]) {
+            const options = galleryOptions[field];
+            const control = document.createElement("label");
+            const choices = options.map(value => {
+                const label = value === "all" ? "All" : value;
+                return `<option value="${value}" data-pef-label="${label}">${esc(t(label))}</option>`;
+            }).join("");
+            control.innerHTML = `<span data-pef-label="${field}"></span><select data-pef-field="${field}">${choices}</select>`;
+            if (field === "sort") control.querySelector("select").insertAdjacentHTML("beforeend",
+                '<option value="shuffled" data-pef-label="shuffled" hidden disabled></option>');
+            galleryRow.append(control);
+        }
+        galleryRow.insertAdjacentHTML("beforeend", button("shuffle", t("shuffle")) +
+            '<button type="button" data-pef-action="reload-presets"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 4v6h-6 M20 10a8 8 0 1 0-.9 6"/></svg></button>');
         const layout = document.createElement('div'); layout.className='pef-library-layout';
         const library = document.createElement('div'); library.className='pef-library';
         const detail = document.createElement('aside'); detail.className='pef-detail';
         detail.innerHTML='<div class="pef-detail-heading"><span>Prompt Effect</span><strong data-pef-detail-name></strong></div>';
-        library.append(root.querySelector('[data-pef-count]'),root.querySelector('[data-pef-grid]'));
+        const pager = document.createElement("div");
+        pager.className = "pef-row";
+        pager.dataset.pefPager = "";
+        pager.innerHTML = button("previousPage", t("previousPage")) + '<span data-pef-page aria-live="polite"></span>' + button("nextPage", t("nextPage"));
+        library.append(root.querySelector('[data-pef-count]'), pager, root.querySelector('[data-pef-grid]'));
         detail.append(root.querySelector('.pef-effect'),root.querySelector('[data-pef-custom]'),root.querySelector('.pef-footer'));
         detail.append(preferences);
         layout.append(library,detail); toolbar.after(layout);
@@ -762,7 +852,7 @@
         const size=root.querySelector('[data-pef-field="cardSize"]');
         const sizeLabel=size.closest('label'); sizeLabel.className='pef-library-size';
         size.min=panel?'130':'148'; size.max=panel?'280':'228'; size.step=panel?'10':'4';
-        sizeRow.append(sizeLabel,root.querySelector('[data-pef-count]')); toolbar.append(sizeRow);
+        sizeRow.append(sizeLabel,root.querySelector('[data-pef-count]')); toolbar.append(sizeRow, galleryRow);
     }
     function updatePicker(view) {
         const { root } = view;
@@ -774,7 +864,7 @@
             setText(root.querySelector('[data-pef-action="reset"]'),language==='ja'?'プリセットへ戻す':'Reset to preset');
             root.querySelectorAll('[data-pef-field="category"] option').forEach(node=>setText(node,node.value==='All'?(language==='ja'?'すべてのカテゴリ':'All categories'):t(node.value)));
             root.querySelectorAll("[data-pef-label]").forEach(node => setText(node, t(node.dataset.pefLabel)));
-            const labels = { close: "close", save: "save", "save-as": "save_as", "copy-draft": "draft_copy", load: "load", delete: "delete", import: "import", export: "export", "copy-custom": "copy_custom", copy: "copy", reconnect: "reconnect", "new-tab": "new_tab" };
+            const labels = { shuffle: "shuffle", previousPage: "previousPage", nextPage: "nextPage", close: "close", save: "save", "save-as": "save_as", "copy-draft": "draft_copy", load: "load", delete: "delete", import: "import", export: "export", "copy-custom": "copy_custom", copy: "copy", reconnect: "reconnect", "new-tab": "new_tab" };
             root.querySelectorAll("[data-pef-action]").forEach(node => {
                 const action = node.dataset.pefAction;
                 if (labels[action]) setText(node, t(labels[action]));
@@ -815,12 +905,33 @@
             select.value = records.some(item => item.id === selected) ? selected : "";
             view.savedKey = savedKey;
         }
+        setValue(root.querySelector('[data-pef-field="sort"]'), galleryPrefs.sort);
+        setValue(root.querySelector('[data-pef-field="pageSize"]'), galleryPrefs.pageSize);
         const filtered = libraryItems(view.filter,records,view);
-        const gridKey = JSON.stringify([view.category,view.query,state.mode,state.selectedPresetId,state.customPresetId,cardSize,savedKey,language,view.filter,filtered.map(item=>[item.id,isFavorite(item.id)])]);
+        root.querySelector('[data-pef-action="shuffle"]').disabled = filtered.length < 2;
+        const reload = root.querySelector('[data-pef-action="reload-presets"]');
+        reload.disabled = !!loading;
+        reload.title = t(loading ? "reloading" : "reloadPresets");
+        reload.setAttribute("aria-label", reload.title);
+        const listKey = JSON.stringify([view.filter, view.category, view.query, galleryPrefs.sort, galleryPrefs.pageSize]);
+        if (view.listKey !== listKey) {
+            view.listKey = listKey;
+            view.page = 0;
+        }
+        const limit = galleryPrefs.pageSize === "all" ? Math.max(1, filtered.length) : Number(galleryPrefs.pageSize);
+        const pages = Math.max(1, Math.ceil(filtered.length / limit));
+        view.page = Math.max(0, Math.min(view.page, pages - 1));
+        const start = view.page * limit;
+        const visible = filtered.slice(start, start + limit);
+        root.querySelector("[data-pef-pager]").hidden = pages === 1;
+        root.querySelector('[data-pef-action="previousPage"]').disabled = view.page === 0;
+        root.querySelector('[data-pef-action="nextPage"]').disabled = view.page + 1 === pages;
+        setText(root.querySelector("[data-pef-page]"), `${view.page + 1} / ${pages}`);
+        const gridKey = JSON.stringify([thumbnailRevision,view.category,view.query,state.mode,state.selectedPresetId,state.customPresetId,cardSize,savedKey,language,view.filter,visible.map(item=>[item.id,isFavorite(item.id)])]);
         if (view.gridKey !== gridKey) {
             const grid = root.querySelector("[data-pef-grid]");
             grid.style.setProperty("--pef-card-size", `${cardSize}px`);
-            grid.innerHTML = filtered.length ? filtered.map(item => {
+            grid.innerHTML = visible.length ? visible.map(item => {
                 const custom=item.id.startsWith('custom:'),chosen=custom?state.mode==='Custom'&&item.id===state.customPresetId:state.mode==='Preset'&&item.id===state.selectedPresetId;
                 const favorite=isFavorite(item.id);
                 const name = presetName(item);
@@ -869,6 +980,14 @@
     async function handleChange(event) {
         const field = event.target.dataset?.pefField;
         const view=views.get(event.target.closest('.pef-app'));
+        if (Object.hasOwn(galleryOptions, field) && galleryOptions[field].includes(event.target.value)) {
+            if (field === "sort") shuffleRanks = null;
+            galleryPrefs[field] = event.target.value;
+            try { localStorage.setItem(galleryKey(field), event.target.value); }
+            catch { persistenceWarning = "storage_failed"; }
+            renderAll();
+            return;
+        }
         if (field === "enabled") commit({ enabled: event.target.checked });
         if(field==='styleBoostEnabled')setStyleBoostEnabled(event.target.checked);
         if (field === "category") { if(view)view.category=event.target.value; commit({category:event.target.value,mode:event.target.value==='Custom'?'Custom':'Preset'}); }
@@ -903,7 +1022,13 @@
         const node = event.target.closest?.("[data-pef-action]");
         if (!node || node.disabled) return;
         const action = node.dataset.pefAction, root = node.closest(".pef-app"), view = views.get(root);
-        if (action === 'preset') selectPreset(node.dataset.pefId);
+        if (action === 'shuffle') shuffleGallery(view);
+        else if (action === 'reload-presets') await loadCatalog(true);
+        else if (action === 'preset') selectPreset(node.dataset.pefId);
+        else if (action === "previousPage" || action === "nextPage") {
+            view.page += action === "nextPage" ? 1 : -1;
+            updatePicker(view);
+        }
         else if (action === 'favorite') toggleFavorite(node.dataset.pefId);
         else if (action === 'view') { view.filter=node.dataset.pefValue; updatePicker(view); }
         else if (action === "boost") commit({ styleBoost: state.styleBoost === node.dataset.pefValue ? "" : node.dataset.pefValue });
@@ -1129,27 +1254,35 @@
         root.innerHTML = `<p role="status">${esc(t(loadError ? "load_failed" : "loading"))}</p>${loadError ? button("retry", t("retry")) : ""}`;
         if (!root.dataset.pefRetryBound) { root.addEventListener("click", event => { if (event.target.closest('[data-pef-action="retry"]')) loadCatalog(); }); root.dataset.pefRetryBound = "true"; }
     }
-    async function loadCatalog() {
+    async function loadCatalog(refresh = false, notifyPeers = true) {
         if (loading || disposed) return loading;
         loadError = "";
         loading = Promise.resolve().then(async () => {
             try {
                 extensionBase = resolveExtensionBase();
-                const response = await fetch(`${extensionBase}/data/prompt_effect_presets.json`);
+                const response = await fetch(`${extensionBase}/data/prompt_effect_presets.json`, refresh ? {cache: "no-store"} : {});
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 catalog = validateCatalog(await response.json()); ready = true;
+                if (refresh) {
+                    thumbnailRevision = uuid();
+                    status = "presetsReloaded";
+                    if (notifyPeers) writeJSON(galleryKey("reload"), thumbnailRevision);
+                }
                 detachMissingCustom();
                 ensureMounts();
                 for (const root of [appRoot().querySelector("#pef-app"), drawer?.querySelector(".pef-app")].filter(Boolean)) renderPicker(root, root.id === "pef-drawer-app");
                 renderAll();
-                if (isStandalone) reconnectHost();
+                if (isStandalone && !refresh) reconnectHost();
             } catch (error) {
+                if (refresh) { setStatus("reloadFailed"); return; }
                 ready = false; loadError = String(error.message || error); setStatus(["asset_base", "invalid_catalog"].includes(loadError) ? loadError : "load_failed");
             } finally {
                 loading = null;
+                if (ready) renderAll();
                 if (!ready) { const root = appRoot().querySelector("#pef-app"); if (root) showLoading(root); }
             }
         });
+        if (refresh) renderAll();
         return loading;
     }
     function dispose() {

@@ -302,3 +302,12 @@ body.dark .pef-app .pef-categories button:hover, body.dark .pef-app .pef-categor
 .pef-panel-app .pef-scope-controls { justify-content:space-between; gap:8px 12px; padding:5px 0 7px; border-bottom:1px solid var(--pef-border); }
 .pef-panel-app .pef-boost { padding:0; border:0; margin-inline-start:auto; }
 .pef-panel-app .pef-boost > .pef-boost-enable { margin-inline-end:0; }
+
+
+.pef-app .pef-gallery-controls { flex-wrap:wrap; }
+.pef-app .pef-gallery-controls label { display:inline-flex; flex-direction:row; align-items:center; gap:4px; margin:0; white-space:nowrap; }
+.pef-app .pef-gallery-controls select { width:auto; min-width:0; }
+.pef-app .pef-gallery-controls [data-pef-field="pageSize"] { min-width:5em; }
+.pef-app .pef-gallery-controls button { flex:none; white-space:nowrap; }
+.pef-app .pef-gallery-controls [data-pef-action="reload-presets"] { display:inline-grid; place-items:center; width:28px; height:28px; min-height:28px; padding:0; }
+.pef-app .pef-gallery-controls [data-pef-action="reload-presets"]:disabled { opacity:.55; cursor:progress; }
