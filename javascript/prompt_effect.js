@@ -469,32 +469,59 @@
 
     function appRoot() { return typeof gradioApp === "function" ? gradioApp() : document; }
     // Compose only the outgoing Positive argument. Both native and queued Generate use it.
+    const wrappedSubmits = new WeakSet();
+    let insideQueueSubmit = false;
     function installGenerationPrompt() {
         if (isStandalone) return;
 
-        function wrapSubmit(owner, name, target, index) {
+        function wrapSubmit(owner, name, target, index, positive = args => args[index]) {
             const submit = owner?.[name];
-            if (typeof submit !== "function") return;
+            if (typeof submit !== "function" || wrappedSubmits.has(submit)) return;
+            const queued = owner !== window;
             owner[name] = function (...args) {
+                // Older selection routes call queue.submit synchronously. Only the
+                // outer route should compose. Never hold this guard across a Promise.
+                if (queued && insideQueueSubmit) return submit.apply(this, args);
                 const input = appRoot().querySelector("#" + target + "_prompt textarea");
                 // Gallery upscale also calls submit(), with a different argument layout.
-                const selection = typeof args[index] === "string" && args[index] === input?.value
+                const prompt = positive(args);
+                const selection = typeof prompt === "string" && prompt === input?.value
                     ? selectedGenerationPrompt() : null;
-                const result = submit.apply(this, args);
+                let result;
+                if (queued) insideQueueSubmit = true;
+                try { result = submit.apply(this, args); }
+                finally { if (queued) insideQueueSubmit = false; }
                 if (!selection) return result;
                 const apply = values => {
                     if (Array.isArray(values) && typeof values[index] === "string") {
-                        values[index] = appendSelectedPrompt(values[index], selection);
+                        // Queue OFF may have delegated to native submit while waiting for
+                        // options. Keep its edit, or use the click-time effect if the
+                        // field has since changed and native submit skipped this prompt.
+                        if (queued && values[index] !== prompt && !String(values[0]).startsWith("fq:")) return values;
+                        const outgoing = values.slice();
+                        outgoing[index] = appendSelectedPrompt(values[index], selection);
+                        return outgoing;
                     }
                     return values;
                 };
                 return typeof result?.then === "function" ? result.then(apply) : apply(result);
             };
+            wrappedSubmits.add(owner[name]);
         }
 
         wrapSubmit(window, "submit", "txt2img", 1);
         wrapSubmit(window, "submit_img2img", "img2img", 2);
-        wrapSubmit(window.forgeGenerationQueue, "submit", "txt2img", 1);
+        const queue = window.forgeGenerationQueue;
+        wrapSubmit(queue, "submit", "txt2img", 1);
+        // Current submitSnapshot delegates to submitWithSelection. Intercept only
+        // that common boundary, or the flat snapshot API on older clients.
+        if (typeof queue?.submitWithSelection === "function") {
+            wrapSubmit(queue, "submitWithSelection", "txt2img", 1,
+                ([count, , inputs]) => count > 1 && Array.isArray(inputs) ? inputs[1] : null);
+        } else {
+            wrapSubmit(queue, "submitSnapshot", "txt2img", 1,
+                ([count, , prompt]) => count > 1 ? prompt : null);
+        }
     }
 
     function containsPromptSegment(prompt, text) {
