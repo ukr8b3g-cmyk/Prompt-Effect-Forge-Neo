@@ -217,6 +217,7 @@
         result.styleBoost = ["Photo", "Anime"].includes(value.styleBoost) ? value.styleBoost : "";
         result.styleBoostLast=result.styleBoost || (['Photo','Anime'].includes(value.styleBoostLast)?value.styleBoostLast:'Photo');
         result.customPresetId = typeof value.customPresetId === "string" && /^custom:[0-9a-f-]{36}$/i.test(value.customPresetId) ? value.customPresetId : null;
+        result.customConflict = value.customConflict === true;
         result.loadedCustomRevision = Number.isSafeInteger(value.loadedCustomRevision) && value.loadedCustomRevision >= 0 ? value.loadedCustomRevision : 0;
         return result;
     }
@@ -365,10 +366,28 @@
             }
         } catch { prefsWritable = false; persistenceWarning = "state_unreadable"; }
     }
+    function changedCustomTarget(editor) {
+        return editor.customPresetId !== state.customPresetId || editor.loadedCustomRevision !== state.loadedCustomRevision;
+    }
+    function detachedEdit(editor) {
+        // Keep both visible fields together. A delayed selection must not supply the ID
+        // or revision for an edit that started on a different record.
+        status = "revision_conflict";
+        return { mode: "Custom", category: "Custom", customConflict: true,
+            customPresetId: null, loadedCustomRevision: 0, customBaselineName: "", customBaselineText: "",
+            customName: editor.customName, customDraft: editor.customDraft };
+    }
     function commit(change) {
         // Merge missed notifications before editing. Controls have their own
         // clocks; a toggle must never advance the revision of an older draft.
+        const editor = state;
         readStoredState();
+        if (Object.hasOwn(change, "customPresetId")) {
+            // Loading, copying or saving explicitly establishes a new editing target.
+            change = { customConflict: false, ...change };
+        } else if ((Object.hasOwn(change, "customName") || Object.hasOwn(change, "customDraft")) && changedCustomTarget(editor)) {
+            change = { ...detachedEdit(editor), ...change };
+        }
         state = normalizeState({ ...state, ...change });
         const next = { counter: Math.min(Number.MAX_SAFE_INTEGER, ++clock), actor: instanceId };
         for (const field of Object.keys(change)) {
@@ -417,6 +436,13 @@
         commit({styleBoost:enabled?state.styleBoostLast:''});
     }
 
+    function parseCustomRecord(key, raw) {
+        const record = JSON.parse(raw);
+        const valid = validateCustom(record?.name, record?.text);
+        if (record?.schema_version !== 1 || !valid.ok || key !== keys.custom + String(record.id).replace(/^custom:/, "") ||
+            !/^custom:[0-9a-f-]{36}$/i.test(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1) throw new Error("record_schema");
+        return record;
+    }
     function loadCustomRecords() {
         const records = [], errors = [];
         try {
@@ -424,11 +450,7 @@
                 const key = localStorage.key(i);
                 if (!key?.startsWith(keys.custom)) continue;
                 try {
-                    const record = JSON.parse(localStorage.getItem(key));
-                    const valid = validateCustom(record?.name, record?.text);
-                    if (record?.schema_version !== 1 || !valid.ok || key !== keys.custom + String(record.id).replace(/^custom:/, "") ||
-                        !/^custom:[0-9a-f-]{36}$/i.test(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1) throw new Error("record_schema");
-                    records.push(record);
+                    records.push(parseCustomRecord(key, localStorage.getItem(key)));
                 } catch { errors.push(key); }
             }
         } catch { errors.push("storage_unavailable"); }
@@ -789,7 +811,9 @@
             custom_saved: "Custom preset saved.", custom_loaded: "Custom preset loaded.", custom_deleted: "Saved preset deleted; draft kept.", choose_saved: "Choose a saved preset.",
             import_too_large: "The file exceeds 16 MiB for backups or 2 MiB for arrays.", import_invalid: "Use a schema_version 1 backup (up to 50,000 presets) or a name/text array (up to 500).",
             backup_too_large: "Backup exceeds 16 MiB or 50,000 presets. No file was exported.",
-            import_review: "Import preview", import_ready: "Ready", import_rejected: "Rejected", import_confirm: "Add these presets", cancel: "Cancel", imported: "Imported", remaining: "Not saved", renamed: "renamed",
+            import_storage_failed: "Check browser storage and retry the unsaved presets. Keep this page open.",
+            import_duplicate_name: "A preset with the same name was saved after the preview. Rename that preset before retrying.",
+            import_review: "Import preview", import_ready: "Ready", import_rejected: "Rejected", import_confirm: "Add these presets", import_retry: "Retry unsaved presets", import_loading: "Reading JSON…", cancel: "Cancel", imported: "Imported", remaining: "Not saved", renamed: "renamed",
             export_done: "Custom presets exported.", copied: "Copied.", copy_failed: "Clipboard unavailable. Select and copy the text directly.",
             reconnect: "Reconnect", connecting: "Connecting to the original WebUI…", connected: "Connected to the original WebUI.", sending: "Sending…",
             disconnected: "Original WebUI is unavailable. Keep it open and reconnect.", ambiguous: "Multiple WebUI pages share this session. Open a new picker from the intended page.",
@@ -822,7 +846,9 @@
             custom_saved: "カスタムを保存しました。", custom_loaded: "カスタムを読み込みました。", custom_deleted: "保存済みプリセットを削除しました。編集中の本文は保持しています。", choose_saved: "保存済みプリセットを選択してください。",
             import_too_large: "バックアップは16MiB、配列形式は2MiBまで取り込めます。", import_invalid: "専用のバックアップ（最大50,000件）か、名前と本文の配列（最大500件）を指定してください。",
             backup_too_large: "16MiBまたは50,000件の上限を超えたため、バックアップを書き出せませんでした。",
-            import_review: "取り込み内容の確認", import_ready: "追加予定", import_rejected: "取り込み不可", import_confirm: "この内容を追加", cancel: "キャンセル", imported: "保存済み", remaining: "未保存", renamed: "改名",
+            import_storage_failed: "この画面を開いたまま、ブラウザーの空き容量や保存設定を確認してから再試行してください。",
+            import_duplicate_name: "確認後に同名のプリセットが保存されました。保存済みの名前を変えてから再試行してください。",
+            import_review: "取り込み内容の確認", import_ready: "追加予定", import_rejected: "取り込み不可", import_confirm: "この内容を追加", import_retry: "未保存分を再試行", import_loading: "JSONを読み込み中…", cancel: "キャンセル", imported: "保存済み", remaining: "未保存", renamed: "改名",
             export_done: "カスタムを書き出しました。", copied: "コピーしました。", copy_failed: "クリップボードを使えません。本文を選択してコピーしてください。",
             reconnect: "再接続", connecting: "元のWebUIへ接続中…", connected: "元のWebUIに接続しました。", sending: "送信中…",
             disconnected: "元のWebUIに接続できません。元の画面を開いて再接続してください。", ambiguous: "同じセッションのWebUIが複数あります。対象のWebUIから別タブを開き直してください。",
@@ -1022,7 +1048,14 @@
         const savedKey = JSON.stringify(records.map(item => [item.id, item.name, item.revision]));
         if (view.savedKey !== savedKey) {
             const select = root.querySelector("[data-pef-saved]"), selected = select.value || state.customPresetId || "";
-            select.innerHTML = `<option value="">${esc(t("choose_saved"))}</option>` + records.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join("");
+            const options = document.createDocumentFragment();
+            options.append(new Option(t("choose_saved"), ""));
+            for (const item of records) {
+                const option = new Option(item.name, item.id);
+                option.dataset.pefRevision = String(item.revision);
+                options.append(option);
+            }
+            select.replaceChildren(options);
             select.value = records.some(item => item.id === selected) ? selected : "";
             view.savedKey = savedKey;
         }
@@ -1098,6 +1131,12 @@
             renderAll();
         }
     }
+    function clearImport(view) {
+        view.importPlan = null;
+        const review = view.root.querySelector("[data-pef-import-review]");
+        review.replaceChildren();
+        review.hidden = true;
+    }
     async function handleChange(event) {
         const field = event.target.dataset?.pefField;
         const view=views.get(event.target.closest('.pef-app'));
@@ -1113,21 +1152,32 @@
         if(field==='styleBoostEnabled')setStyleBoostEnabled(event.target.checked);
         if (field === "category") { if(view)view.category=event.target.value; commit({category:event.target.value,mode:event.target.value==='Custom'?'Custom':'Preset'}); }
         if (field === "locale") { prefs.locale = event.target.value; if (prefsWritable) writeJSON(keys.prefs, { schema_version: 1, ...prefs }); renderAll(); }
-        if (!event.target.matches("[data-pef-import]")) return;
+        if (!view || !event.target.matches("[data-pef-import]")) return;
         const file = event.target.files?.[0];
+        clearImport(view);
+        event.target.value = "";
         if (!file) return;
+        if (file.size > backupBytes) { setStatus("import_too_large"); return; }
+        // Replacing or cancelling a file invalidates even its pending read.
+        const plan = view.importPlan = { rows: [], saved: 0 };
+        const review = view.root.querySelector("[data-pef-import-review]");
+        review.hidden = false;
+        review.innerHTML = `<p role="status">${esc(t("import_loading"))}</p>${button("import-cancel", t("cancel"))}`;
         try {
-            if (file.size > backupBytes) { setStatus("import_too_large"); return; }
-            const result = planImport(JSON.parse(await file.text()), file.size);
-            if (!result.ok) { setStatus(result.reason); return; }
-            view.importPlan = result.plan;
-            const review = view.root.querySelector("[data-pef-import-review]");
-            review.hidden = false;
+            const text = await file.text();
+            if (view.importPlan !== plan) return;
+            const result = planImport(JSON.parse(text), file.size);
+            if (!result.ok) { clearImport(view); setStatus(result.reason); return; }
+            plan.rows = result.plan;
+            if (status === "import_invalid" || status === "import_too_large") setStatus("");
             review.innerHTML = `<h3>${esc(t("import_review"))}</h3><p>${esc(t("import_ready"))}: ${result.plan.length} · ${esc(t("import_rejected"))}: ${result.rejected.length}</p>
                 <ul>${result.plan.map(item => `<li>${esc(item.name)}${item.renamed ? ` (${esc(t("renamed"))})` : ""}</li>`).join("")}${result.rejected.map(item => `<li>#${item.index + 1}: ${esc(t(item.reason))}</li>`).join("")}</ul>
                 ${button("import-confirm", t("import_confirm"), result.plan.length ? "" : "disabled")}${button("import-cancel", t("cancel"))}`;
-        } catch { setStatus("import_invalid"); }
-        finally { event.target.value = ""; }
+        } catch {
+            if (view.importPlan !== plan) return;
+            clearImport(view);
+            setStatus("import_invalid");
+        }
     }
     function loadCustom(id) {
         const record = loadCustomRecords().records.find(item => item.id === id);
@@ -1138,6 +1188,51 @@
             loadedCustomRevision: record.revision, customBaselineName: record.name, customBaselineText: record.text });
         setStatus("custom_loaded");
         return true;
+    }
+    async function confirmDelete(root, name) {
+        // A blocking window.confirm can leave this tab reading pre-dialog storage.
+        // Let the browser process other tabs' writes while the user decides.
+        const dialog = document.createElement("dialog");
+        dialog.className = "pef-delete-confirm";
+        dialog.setAttribute("aria-label", `${t("delete")} ${name}`);
+        dialog.innerHTML = `<form method="dialog"><p>${esc(t("delete_confirm"))}</p><strong>${esc(name)}</strong>
+            <div class="pef-row"><button value="cancel" autofocus>${esc(t("cancel"))}</button>
+            <button value="delete">${esc(t("delete"))}</button></div></form>`;
+        dialog.onkeydown = event => event.stopPropagation();
+        root.append(dialog);
+        try {
+            const closed = new Promise(resolve => { dialog.onclose = resolve; });
+            dialog.showModal();
+            await closed;
+            return dialog.returnValue === "delete";
+        } finally { dialog.remove(); }
+    }
+    async function deleteCustom(root) {
+        const select = root.querySelector("[data-pef-saved]");
+        const id = select.value, option = select.selectedOptions[0];
+        if (!id || !option) { setStatus("choose_saved"); return; }
+        const key = keys.custom + id.slice(7);
+        let raw, record;
+        try {
+            raw = localStorage.getItem(key);
+            if (raw !== null) record = parseCustomRecord(key, raw);
+        } catch { setStatus("records_unreadable"); return; }
+        // A storage event may already have refreshed the list but not the open draft.
+        if (!record || record.id !== id || record.name !== option.textContent ||
+            record.revision !== Number(option.dataset.pefRevision) ||
+            (state.customPresetId === id && state.loadedCustomRevision !== record.revision)) {
+            setStatus("revision_conflict"); return;
+        }
+        if (!await confirmDelete(root, record.name) || disposed || !select.isConnected) return;
+        try {
+            if (select.value !== id || localStorage.getItem(key) !== raw) {
+                setStatus("revision_conflict"); return;
+            }
+            localStorage.removeItem(key);
+        } catch { setStatus("storage_failed"); return; }
+        readStoredState();
+        if (state.customPresetId === id) commit({ customPresetId: null, loadedCustomRevision: 0 });
+        setStatus("custom_deleted");
     }
     async function handleAction(event) {
         const node = event.target.closest?.("[data-pef-action]");
@@ -1161,35 +1256,48 @@
             const preset = catalog?.presets.find(item => item.id === state.selectedPresetId);
             if (preset && confirmDraft()) { view.category='Custom'; commit({ mode: "Custom", category: "Custom", customDraft: preset.prompt, customName: "", customPresetId: null, loadedCustomRevision: 0, customBaselineName: "", customBaselineText: "" }); }
         } else if (action === "save" || action === "save-as") {
-            let name = state.customName;
-            if (action === "save-as") { name = window.prompt(t("new_name"), state.customName ? `${state.customName} (copy)` : ""); if (name === null) return; }
-            const result = saveCustomRecord(name, state.customDraft, action === "save" ? state.customPresetId : null, state.loadedCustomRevision);
+            const editor = state;
+            let name = editor.customName;
+            if (action === "save-as") {
+                name = window.prompt(t("new_name"), name ? `${name} (copy)` : "");
+                if (name === null) return;
+            } else {
+                if (editor.customConflict) { setStatus("revision_conflict"); return; }
+                readStoredState();
+                if (changedCustomTarget(editor) || editor.customName !== state.customName || editor.customDraft !== state.customDraft) {
+                    // A stale click is not an edit. Never broadcast the old text over
+                    // the other window's unsaved draft.
+                    if (customDirty()) { setStatus("revision_conflict"); return; }
+                    commit(detachedEdit(editor));
+                    return;
+                }
+            }
+            const result = saveCustomRecord(name, editor.customDraft, action === "save" ? editor.customPresetId : null, editor.loadedCustomRevision);
             if (!result.ok) { setStatus(result.reason); return; }
             const { record } = result;
             commit({ customName: record.name, customDraft: record.text, customPresetId: record.id, loadedCustomRevision: record.revision, customBaselineName: record.name, customBaselineText: record.text });
             setStatus("custom_saved");
         } else if (action === "load-custom" || action === "load") { if(loadCustom(node.dataset.pefId || root.querySelector("[data-pef-saved]").value)){view.category='Custom';updatePicker(view);} }
         else if (action === "delete") {
-            const id = root.querySelector("[data-pef-saved]").value;
-            if (!id) { setStatus("choose_saved"); return; }
-            if (!window.confirm(t("delete_confirm"))) return;
-            try {
-                localStorage.removeItem(keys.custom + id.slice(7));
-                if (state.customPresetId === id) commit({ customPresetId: null, loadedCustomRevision: 0 });
-                setStatus("custom_deleted");
-            } catch { setStatus("storage_failed"); }
+            await deleteCustom(root);
         } else if (action === "import") root.querySelector("[data-pef-import]").click();
-        else if (action === "import-cancel") { view.importPlan = null; root.querySelector("[data-pef-import-review]").hidden = true; }
+        else if (action === "import-cancel") clearImport(view);
         else if (action === "import-confirm") {
-            if (!view.importPlan) return;
-            const result = importCustomPresets(view.importPlan);
-            view.importPlan = result.remaining;
+            const plan = view.importPlan;
+            if (!plan?.rows.length) return;
+            const previousWarning = persistenceWarning;
+            const result = importCustomPresets(plan.rows);
+            // Keep the import error next to its retry action, separate from draft warnings.
+            if (result.reason === "storage_failed") persistenceWarning = previousWarning;
+            plan.saved += result.saved;
+            plan.rows = result.remaining;
+            if (result.ok) view.importPlan = null;
             const review = root.querySelector("[data-pef-import-review]");
-            review.replaceChildren();
-            const message = document.createElement("p");
-            message.textContent = `${t("imported")}: ${result.saved}; ${t("remaining")}: ${result.remaining.length}${result.ok ? "" : ` · ${t(result.reason)}`}`;
-            review.append(message);
-            for (const item of result.remaining) { const entry = document.createElement("p"); entry.textContent = item.name; review.append(entry); }
+            const message = `${t("imported")} ${plan.saved} · ${t("remaining")} ${plan.rows.length}`;
+            const reason = ["storage_failed", "duplicate_name"].includes(result.reason) ? "import_" + result.reason : result.reason;
+            review.innerHTML = `<p role="status">${esc(message)}</p>` + (result.ok ? "" :
+                `<p>${esc(t(reason))}</p><ul>${plan.rows.map(item => `<li>${esc(item.name)}</li>`).join("")}</ul>
+                <div class="pef-row">${button("import-confirm", t("import_retry"))}${button("import-cancel", t("cancel"))}</div>`);
             renderAll();
         } else if (action === "export") {
             const result = exportCustomPresets();

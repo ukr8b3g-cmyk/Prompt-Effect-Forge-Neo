@@ -65,7 +65,7 @@ Krea2 BBOX由来の176件と追加エフェクト36件（見本画像付き）�
 ```powershell
 python tools/verify_assets.py
 node --check javascript/prompt_effect.js
-node --test tests/core.test.cjs tests/transport.test.cjs tests/library.test.cjs tests/controls.test.cjs tests/generation.test.cjs
+node --test tests/core.test.cjs tests/transport.test.cjs tests/library.test.cjs tests/controls.test.cjs tests/generation.test.cjs tests/custom-actions.test.cjs
 ```
 
 上のコマンドで、カタログと画像の照合、JavaScriptの構文、生成時の自動追加・挿入・同期・カスタム・Enable／Boostの回帰テストを実行できます。

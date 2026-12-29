@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(root, "javascript/prompt_effect.js"), "
 const instrumented = source.replace("// PEF_TEST_SEAM", `globalThis.__pef = {
     composeEffect, splicePrompt, insertEffect, validateCustom, normalizeState, resolveExtensionBase,
     validateCatalog, assetUrl, loadCustomRecords, saveCustomRecord, planImport, importCustomPresets, exportCustomPresets,
-    customDirty, insertIntoPrompt, handleMessage, requestInsert, reconnectHost, receiveState, snapshot, commit,
+    handleInput, handleAction, handleChange, views, customDirty, insertIntoPrompt, handleMessage, requestInsert, reconnectHost, receiveState, snapshot, commit,
     installGenerationPrompt, ensureMounts, renderAll, loadCatalog, openDrawer, closeDrawer, loadCustom, detachMissingCustom, dispose,
     keys, instanceId, session, scope, isStandalone, transport, setStyleBoostEnabled,
     toggleFavorite, isFavorite, recentLibraryIds, libraryItems, selectPreset, recordLibraryOperation, receiveLibraryOperation, readLibraryOperations,

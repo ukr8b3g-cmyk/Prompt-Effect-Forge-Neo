@@ -51,6 +51,14 @@
 .pef-empty { grid-column: 1 / -1; }
 .pef-custom { border-top: 1px solid var(--pef-border); margin-top: 12px; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
 .pef-grow { flex: 1; min-width: 100px; }
+.pef-app .pef-delete-confirm {
+    max-width: min(26rem, 92vw); padding: 18px; margin: auto; overflow-wrap: anywhere;
+    border: 1px solid var(--pef-border); border-radius: 10px;
+    color: var(--body-text-color, CanvasText); background: var(--body-background-fill, Canvas);
+}
+.pef-delete-confirm::backdrop { background: #0007; }
+.pef-delete-confirm .pef-row { justify-content: flex-end; margin-top: 16px; }
+.pef-app .pef-delete-confirm button { color: var(--button-secondary-text-color, ButtonText); background: var(--button-secondary-background-fill, ButtonFace); }
 .pef-app [data-pef-import-review] { border: 1px solid var(--pef-border); border-radius: 6px; padding: 10px; overflow-wrap: anywhere; }
 .pef-app [data-pef-import-review] ul { max-height: 200px; overflow: auto; list-style: disc; padding-inline-start: 22px; }
 .pef-footer { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--pef-border); background: var(--pef-bg); }
