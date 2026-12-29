@@ -1,4 +1,7 @@
 # Prompt Effect Forge Neo
+
+**v1.0.3** では、Forge Neo・Neo2でGeneration Queueを使った予約生成にも、選択中の効果を一度だけ追加します。Positive入力欄と予約時のモデル選択はそのままです。
+
 <img width="1808" height="903" alt="Clip_7" src="https://github.com/user-attachments/assets/69b8b2c3-e97b-4936-b534-8fd7a5ca9801" />
 
 
@@ -68,6 +71,8 @@ node --test tests/core.test.cjs tests/transport.test.cjs tests/library.test.cjs 
 上のコマンドで、カタログと画像の照合、JavaScriptの構文、生成時の自動追加・挿入・同期・カスタム・Enable／Boostの回帰テストを実行できます。
 
 ## English
+
+**v1.0.3** applies the selected effect once to jobs submitted through Generation Queue on Forge Neo and Neo2. It preserves the visible Positive field and the model selection captured with the job.
 
 An independent Forge Neo extension containing the original 176 Krea2 Prompt Effect presets and 36 additional effects, each with a preview image. Select an effect, inspect its preview, and explicitly insert it into the txt2img or img2img Positive prompt. It supports a regular tab, side panel and linked browser tab, exclusive Photo/Anime Boost, browser-stored Custom presets, and JSON import/export. With Enable on, Generate adds the selected effect to the submitted Positive prompt for txt2img, img2img and Forge Neo Generation Queue, leaving the input field untouched. Use Insert to place editable text in the prompt field. Generate skips the selected effect when the same text is already in the prompt.
 

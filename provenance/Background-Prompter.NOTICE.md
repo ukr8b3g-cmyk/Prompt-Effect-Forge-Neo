@@ -21,6 +21,6 @@ fonts, model weights, or models used to generate images. Their own terms
 continue to apply. References to products or compatibility do not imply
 authorship of their code or endorsement.
 
-This notice explains the scope of [LICENSE](LICENSE); it adds no conditions
+This notice explains the scope of [LICENSE](Background-Prompter.LICENSE.txt); it adds no conditions
 to the MIT License. Preserve applicable notices for any third-party material
 actually included in a redistribution.
