@@ -1,6 +1,8 @@
 # Prompt Effect Forge Neo
 
-**v1.0.6** 別タブで確定した効果文やBoostの変更が、直後の生成や予約にも反映されます。専用JSONの書き出しと取り込みは、どちらも16MiB・50,000件まで対応します。取り込み中に別タブで同じ名前が使われた場合は、重複する項目の手前で止まります。
+**v1.0.7** 別タブでカスタムプリセットを切り替えたり更新したりしたとき、古い画面からの上書きや削除を防ぎます。削除確認中に内容が変わった場合は、最新版を確認してから削除してください。
+
+JSONの取り込みが途中で止まった場合は、画面を開いたまま「未保存分を再試行」を押すと残りだけを追加できます。別のファイルを選ぶと、前のファイルの確認内容は取り消されます。
 
 <img width="1808" height="903" alt="Clip_7" src="https://github.com/user-attachments/assets/69b8b2c3-e97b-4936-b534-8fd7a5ca9801" />
 
@@ -72,7 +74,9 @@ node --test tests/core.test.cjs tests/transport.test.cjs tests/library.test.cjs 
 
 ## English
 
-**v1.0.6** Generate and queued submissions now pick up the latest confirmed text and Boost settings from the linked tab. Native JSON backups support up to 16 MiB and 50,000 presets in both directions. If another tab takes a preset name during import, the import stops before the conflicting item.
+**v1.0.7** Stale tabs can no longer overwrite or delete an updated custom preset. If the preset changes during confirmation, review the latest version before deleting it.
+
+If a JSON import stops partway through, keep the page open and select **Retry unsaved presets** to add only the remaining items. Selecting another file cancels the previous preview.
 
 An independent Forge Neo extension containing the original 176 Krea2 Prompt Effect presets and 36 additional effects, each with a preview image. Select an effect, inspect its preview, and explicitly insert it into the txt2img or img2img Positive prompt. It supports a regular tab, side panel and linked browser tab, exclusive Photo/Anime Boost, browser-stored Custom presets, and JSON import/export. With Enable on, Generate adds the selected effect to the submitted Positive prompt for txt2img, img2img and Forge Neo Generation Queue, leaving the input field untouched. Use Insert to place editable text in the prompt field. Generate skips the selected effect when the same text is already in the prompt.
 
