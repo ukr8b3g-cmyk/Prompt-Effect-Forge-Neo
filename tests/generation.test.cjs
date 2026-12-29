@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { createHub } = require("./harness.cjs");
+const { createHub, catalog } = require("./harness.cjs");
 
 function host() {
     const page = createHub().page();
@@ -13,6 +13,86 @@ function host() {
     page.api.commit({ mode: "Custom", customDraft: "warm afternoon lighting" });
     return page;
 }
+
+function delayedPicker(bcFailure) {
+    const hub = createHub(), page = hub.page({session:"linked",bcFailure});
+    const {api,context,inputs} = page;
+    context.submit = (id,...args) => ["task(native)",...args];
+    context.submit_img2img = (...args) => args;
+    context.forgeGenerationQueue = {
+        submit: (id,...args) => ["fq:a:legacy",...args],
+        submitSnapshot(n, ...args) { return this.submitWithSelection(n, 0, args); },
+        async submitWithSelection(n, count, args) { return ["fq:a:b", ...args.slice(1, n + count)]; },
+    };
+    inputs.txt2img.value = inputs.img2img.value = "forest";
+    api.installGenerationPrompt();
+    api.commit({mode:"Custom", customDraft:"previous", enabled:true});
+    const picker = hub.page({hash:"#prompt-effect-forge-neo?host=linked&page="+api.instanceId,bcFailure}).api;
+    picker.reconnectHost(); hub.advance(350);
+    assert.ok(picker.connected);
+    hub.hold();
+    return {hub, page, picker};
+}
+
+for (const bcFailure of [false, true]) {
+    test(`Generate reads the linked picker's latest committed effect before notification (storageOnly=${bcFailure})`, async () => {
+        const {hub, page, picker} = delayedPicker(bcFailure);
+        const {context,inputs,api} = page, queue=context.forgeGenerationQueue;
+        const args = Object.freeze([null, "forest", "negative", "selected"]);
+        picker.commit({customDraft:"青い光",styleBoost:"Anime"});
+        const expected = "forest\n青い光, " + catalog.style_boosts.Anime;
+        const selection = queue.submitWithSelection(3,1,args);
+        assert.equal(context.submit(null,"forest")[1],expected);
+        assert.equal(context.submit_img2img(null,null,"forest")[2],expected);
+        assert.equal(queue.submit(null,"forest")[1],expected);
+        picker.commit({enabled:false});
+        assert.equal(context.submit(null,"forest")[1],"forest");
+        assert.equal(context.submit_img2img(null,null,"forest")[2],"forest");
+        assert.equal((await queue.submitSnapshot(3,...args))[1],"forest");
+        assert.deepEqual(Array.from(await selection),["fq:a:b",expected,"negative","selected"]);
+        picker.commit({customDraft:"確定",enabled:true,styleBoost:""});
+        assert.equal((await queue.submitSnapshot(3,...args))[1],"forest\n確定");
+        hub.flush(true);
+        assert.equal(api.state.customDraft,"確定");
+        assert.equal(context.submit(null,"forest")[1],"forest\n確定");
+        assert.equal(inputs.txt2img.value,"forest");
+        assert.equal(inputs.img2img.value,"forest");
+    });
+    test(`Generate uses committed text while the editor defers a change for IME (storageOnly=${bcFailure})`, () => {
+        const {hub,page,picker} = delayedPicker(bcFailure);
+        page.api.composeStart();
+        picker.commit({customDraft:"別窓の確定稿"});
+        assert.equal(page.context.submit(null,"forest")[1],"forest\n別窓の確定稿");
+        assert.equal(page.api.state.customDraft,"previous");
+        hub.flush(true); page.api.composeEnd();
+        assert.equal(page.api.state.customDraft,"別窓の確定稿");
+    });
+}
+
+test("a transient read failure at Generate does not disable future updates", () => {
+    const {page,picker} = delayedPicker(false);
+    page.control.storageFailure=true;
+    assert.equal(page.context.submit(null,"forest")[1],"forest\nprevious");
+    page.control.storageFailure=false;
+    picker.commit({enabled:false});
+    assert.equal(page.context.submit(null,"forest")[1],"forest");
+    page.api.commit({customDraft:"saved"});
+    assert.equal(JSON.parse(page.localStorage.getItem(page.api.keys.state)).state.customDraft,"saved");
+    assert.notEqual(page.api.persistenceWarning,"state_unreadable");
+});
+
+test("Generate can read a recovered picker state without lifting write protection", () => {
+    const {hub,page,picker} = delayedPicker(false);
+    page.control.storageFailure=true;
+    page.api.commit({styleBoost:"Anime"});
+    page.control.storageFailure=false;
+    picker.commit({enabled:false});
+    const stored=hub.entries.get(page.api.keys.state);
+    assert.equal(page.context.submit(null,"forest")[1],"forest");
+    assert.equal(hub.entries.get(page.api.keys.state),stored);
+    page.api.commit({customDraft:"local only"});
+    assert.equal(hub.entries.get(page.api.keys.state),stored);
+});
 
 test("Enable adds the selected effect to native and queued generation without editing Positive", async () => {
     const { api, context, inputs } = host();

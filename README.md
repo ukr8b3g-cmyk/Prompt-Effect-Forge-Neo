@@ -56,7 +56,7 @@ Krea2 BBOX由来の176件と追加エフェクト36件（見本画像付き）�
 
 **カスタムへコピー**で組み込み効果の原文を編集できます。Boostは本文に混ぜず、プレビューの計算時に追加します。保存は読み込んだプリセットを更新し、別名で保存は新しいプリセットを作ります。削除しても編集中の本文は残ります。同名の自動上書きは行いません。
 
-保存先は同じブラウザープロファイル・オリジン・ベースパスのlocalStorageです。名前80文字、本文12,000文字まで。保存容量やアクセス制限で失敗した場合は画面に表示し、編集内容を保持します。端末・ポート・プロファイルを移る場合はJSONを書き出して取り込んでください。元ComfyUIの`[{"name":"...","text":"..."}]`形式も取り込めます。取り込み前に追加予定・改名・拒否理由を表示します。上限2MiB／500件です。
+保存先は同じブラウザープロファイル・オリジン・ベースパスのlocalStorageです。名前80文字、本文12,000文字まで。保存容量やアクセス制限で失敗した場合は画面に表示し、編集内容を保持します。端末・ポート・プロファイルを移る場合はJSONを書き出して取り込んでください。元ComfyUIの`[{"name":"...","text":"..."}]`形式も取り込めます。取り込み前に追加予定・改名・拒否理由を表示します。専用のバックアップは書き出し・取り込みともに16MiB・50,000件まで、配列形式の取り込みは2MiB・500件までです。復元先にも十分なブラウザーの空き容量が必要です。
 
 別タブの挿入先は開いた元のWebUIに固定されます。元のWebUIを再読み込みした場合は**再接続**してください。応答がない場合に自動再送はしません。反映済みの可能性があるため、元のPositiveを確認してから再操作してください。
 
@@ -99,6 +99,6 @@ Use each card's Favorite/Favorited button to add or remove favorites. All/Recent
 
 Every view opens with Search empty, All categories selected, and the All filter active. Returning to the regular tab, reopening the side panel, or opening/reloading a browser picker starts with all effects. Each view owns its browsing conditions, so another view's search/category is not reapplied during connection or synchronization.
 
-Custom data belongs to the browser profile, origin and base path; export JSON to move it. Reconnect a picker after reloading the original WebUI. A timed-out insertion is never retried automatically; check the original prompt first.
+Custom data belongs to the browser profile, origin and base path; export JSON to move it. Native JSON backups support up to 16 MiB and 50,000 presets in either direction. Plain arrays are limited to 2 MiB and 500 entries. Check available browser storage before restoring. Reconnect a picker after reloading the original WebUI. A timed-out insertion is never retried automatically; check the original prompt first.
 
 See [NOTICE](NOTICE.md) for fixed upstream sources and asset provenance.

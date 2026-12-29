@@ -75,7 +75,7 @@ function createHub() {
         }
         const location = new URL(`http://localhost${options.scope && options.scope !== "/" ? options.scope + "/" : "/"}${options.hash || ""}`);
         const context = {
-            document, location, URL, URLSearchParams, crypto, Uint8Array, console, Event,
+            document, location, URL, URLSearchParams, crypto, Uint8Array, console, Event, Blob,
             sessionStorage: { getItem: key => sessionData.get(key) ?? null, setItem: (key, value) => sessionData.set(key, value) }, localStorage,
             BroadcastChannel: BC, navigator: { language: "en" },
             setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, time: now + ms }); return id; }, clearTimeout: id => timers.delete(id),

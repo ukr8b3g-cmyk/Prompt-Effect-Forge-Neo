@@ -93,3 +93,67 @@ test("Import stops after a partial storage failure and preserves prior and succe
     assert.equal(result.ok, false); assert.equal(result.saved, 1); assert.equal(result.remaining.length, 2);
     assert.equal(a.loadCustomRecords().records.length, 2);
 });
+for (const [count, text] of [[500, "small"], [501, "small"], [60, "字".repeat(12000)]]) {
+    test(`Custom export, JSON and fresh restore: ${count} presets of length ${text.length}`, async () => {
+        const source = createHub().page().api, dest = createHub().page().api;
+        for (let i=0; i<count; i++) assert.ok(source.saveCustomRecord("work"+i, text).ok);
+        const output = source.exportCustomPresets();
+        assert.ok(output.ok);
+        const json = await output.blob.text(), bytes = output.blob.size;
+        assert.equal(json, JSON.stringify(output.value, null, 2));
+        if (text.length === 12000) assert.ok(bytes > 2 * 1024 * 1024);
+        const result = dest.planImport(JSON.parse(json), bytes);
+        assert.ok(result.ok, result.reason);
+        assert.equal(result.rejected.length, 0);
+        assert.equal(dest.importCustomPresets(result.plan).saved, count);
+        assert.deepEqual(plain(dest.exportCustomPresets().value), plain(output.value));
+    });
+}
+test("Native backup limits apply to both the downloaded bytes and the import", () => {
+    const hub=createHub(), a=hub.page().api;
+    const data={schema_version:1, presets:[]};
+    assert.ok(a.planImport(data,16*1024*1024).ok);
+    assert.equal(a.planImport(data,16*1024*1024+1).reason,"import_too_large");
+    assert.equal(a.planImport({...data,presets:Array(50001)}).reason,"import_invalid");
+    const text="字".repeat(12000);
+    for(let i=0;i<470;i++){
+        const id=require("node:crypto").randomUUID();
+        hub.entries.set(a.keys.custom+id,JSON.stringify({schema_version:1,id:"custom:"+id,name:String(i),revision:1,text}));
+    }
+    assert.equal(a.exportCustomPresets().reason,"backup_too_large");
+    assert.equal(hub.entries.size,470);
+});
+test("Import rechecks names at confirmation and preserves a concurrent save", () => {
+    const { api: a } = createHub().page();
+    const result = a.planImport({schema_version:1, presets:[{name:"A",text:"1"},{name:"B",text:"2"}]});
+    a.saveCustomRecord("B", "live");
+    const imported = a.importCustomPresets(result.plan);
+    assert.equal(imported.reason,"duplicate_name");
+    assert.equal(imported.saved,1);
+    assert.equal(imported.remaining[0].name,"B");
+    assert.equal(a.loadCustomRecords().records.find(r=>r.name==="B").text,"live");
+});
+
+for (const rename of [false,true]) {
+    test(`Import detects another tab's ${rename ? "rename" : "save"} between writes before notifications arrive`, () => {
+        const hub = createHub(), page = hub.page(), peer = hub.page().api;
+        const old = rename && peer.saveCustomRecord("before", "draft").record;
+        const { plan } = page.api.planImport([{name:"A",text:"1"},{name:"B",text:"2"}]);
+        const write = page.localStorage.setItem;
+        let first = true;
+        hub.hold();
+        page.localStorage.setItem = (key,value) => {
+            write(key,value);
+            if (first && key.startsWith(page.api.keys.custom)) {
+                first=false;
+                assert.ok(peer.saveCustomRecord("B", "live", old?.id, old?.revision).ok);
+            }
+        };
+        const result = page.api.importCustomPresets(plan);
+        hub.flush(true);
+        assert.equal(result.saved,1);
+        assert.equal(result.reason,"duplicate_name");
+        assert.equal(result.remaining[0].name,"B");
+        assert.deepEqual(plain(peer.loadCustomRecords().records.map(r=>[r.name,r.text])),[["A","1"],["B","live"]]);
+    });
+}

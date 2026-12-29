@@ -39,6 +39,7 @@
         prefs: `${NS}:prefs:v1:${scope}`,
         enabled: `${NS}:enabled:v1:${scope}`,
         custom: `${NS}:custom:v1:${scope}:`,
+        customNames: `${NS}:custom-names:v1:${scope}`,
         library: `${NS}:library:v1:${scope}:`,
         event: `${NS}:event:v1:${scope}`,
     };
@@ -261,8 +262,8 @@
         if (typeof name !== "string" || typeof text !== "string") return { ok: false, reason: "invalid_type" };
         name = name.trim(); text = text.trim();
         if (!name || !text) return { ok: false, reason: "empty_field" };
-        if (codePoints(name) > 80) return { ok: false, reason: "name_too_long" };
-        if (codePoints(text) > 12000) return { ok: false, reason: "text_too_long" };
+        if (name.length > 160 || codePoints(name) > 80) return { ok: false, reason: "name_too_long" };
+        if (text.length > 24000 || codePoints(text) > 12000) return { ok: false, reason: "text_too_long" };
         return { ok: true, name, text };
     }
 
@@ -322,15 +323,18 @@
         try { localStorage.setItem(key, JSON.stringify(value)); return true; }
         catch { persistenceWarning = "storage_failed"; return false; }
     }
-    function readStoredState() {
-        if (!stateWritable) return;
+    function readStoredState({ readOnly = false } = {}) {
+        if (!stateWritable && !readOnly) return;
         try {
             const raw = localStorage.getItem(keys.state);
             if (!raw) return;
             const saved = JSON.parse(raw);
             if (saved.schema_version !== 1 || !validRevision(saved.revision) || !saved.state) throw new Error("state_schema");
-            mergeState(saved);
-        } catch { stateWritable = false; persistenceWarning = "state_unreadable"; }
+            return mergeState(saved);
+        } catch {
+            // A submit never writes storage. A transient read error here can be retried.
+            if (!readOnly) { stateWritable = false; persistenceWarning = "state_unreadable"; }
+        }
     }
     function persistState() {
         readStoredState();
@@ -448,42 +452,77 @@
         if (records.some(record => record.id !== id && record.name === valid.name)) return { ok: false, reason: "duplicate_name" };
         const old = id && records.find(record => record.id === id);
         if (id && (!old || old.revision !== expectedRevision)) return { ok: false, reason: "revision_conflict" };
-        const record = { schema_version: 1, id: id || `custom:${uuid()}`, name: valid.name, text: valid.text, revision: old ? old.revision + 1 : 1, updated_at: new Date().toISOString() };
+        const result = writeCustomRecord(valid, old);
+        // A rename in another tab can change the name set without changing storage length.
+        if (result.ok && old && old.name !== valid.name) {
+            writeJSON(keys.customNames, [old.id, result.record.revision]);
+        }
+        return result;
+    }
+    function writeCustomRecord(valid, old) {
+        const record = { schema_version: 1, id: old?.id || `custom:${uuid()}`, name: valid.name, text: valid.text, revision: old ? old.revision + 1 : 1, updated_at: new Date().toISOString() };
         if (!writeJSON(keys.custom + record.id.slice(7), record)) return { ok: false, reason: "storage_failed" };
         return { ok: true, record };
     }
+    // Allow a full browser library (including multibyte UTF-8) in a v1 backup.
+    // Keep the original limits for plain arrays from other applications.
+    const backupBytes = 16 * 1024 * 1024, backupRows = 50000;
     function planImport(value, bytes = 0) {
-        if (bytes > 2097152) return { ok: false, reason: "import_too_large" };
-        const rows = Array.isArray(value) ? value : value?.schema_version === 1 ? value.presets : null;
-        if (!Array.isArray(rows) || rows.length > 500) return { ok: false, reason: "import_invalid" };
+        const legacy = Array.isArray(value);
+        if (bytes > (legacy ? 2 * 1024 * 1024 : backupBytes)) return { ok: false, reason: "import_too_large" };
+        const rows = legacy ? value : value?.schema_version === 1 ? value.presets : null;
+        if (!Array.isArray(rows) || rows.length > (legacy ? 500 : backupRows)) return { ok: false, reason: "import_invalid" };
         const existing = loadCustomRecords();
         if (existing.errors.length) return { ok: false, reason: "records_unreadable" };
         const names = new Set(existing.records.map(record => record.name));
-        const plan = [], rejected = [];
+        const plan = [], rejected = [], suffixes = new Map();
         for (let index = 0; index < rows.length; index++) {
             const valid = validateCustom(rows[index]?.name, rows[index]?.text);
             if (!valid.ok) { rejected.push({ index, reason: valid.reason }); continue; }
             const original = valid.name;
-            let suffix = 2;
+            let suffix = suffixes.get(original) || 2;
             while (names.has(valid.name)) valid.name = `${original} (import ${suffix++})`;
+            if (suffix > 2) suffixes.set(original, suffix);
             if (codePoints(valid.name) > 80) { rejected.push({ index, reason: "name_too_long" }); continue; }
             names.add(valid.name); plan.push({ name: valid.name, text: valid.text, renamed: valid.name !== original, index });
         }
         return { ok: true, plan, rejected };
     }
     function importCustomPresets(plan) {
-        let saved = 0;
+        // Check again after preview and after concurrent changes, even when the
+        // storage event has not fired. Our own inserts each add exactly one key.
+        let saved = 0, names, expectedSize, lastRename;
+        const stop = reason => ({ ok: false, saved, remaining: plan.slice(saved), reason });
         for (const row of plan) {
-            const result = saveCustomRecord(row.name, row.text);
-            if (!result.ok) return { ok: false, saved, remaining: plan.slice(saved), reason: result.reason };
+            let size, rename;
+            try {
+                size = localStorage.length;
+                rename = localStorage.getItem(keys.customNames);
+            } catch { return stop("records_unreadable"); }
+            if (size !== expectedSize || rename !== lastRename) {
+                const existing = loadCustomRecords();
+                if (existing.errors.length) return stop("records_unreadable");
+                names = new Set(existing.records.map(record => record.name));
+                lastRename = rename;
+            }
+            const valid = validateCustom(row.name, row.text);
+            if (!valid.ok || names.has(valid.name)) return stop(valid.reason || "duplicate_name");
+            const result = writeCustomRecord(valid);
+            if (!result.ok) return stop(result.reason);
+            names.add(valid.name);
+            expectedSize = size + 1;
             saved++;
         }
         return { ok: true, saved, remaining: [] };
     }
     function exportCustomPresets() {
-        const value = loadCustomRecords();
-        if (value.errors.length) return { ok: false, reason: "records_unreadable" };
-        return { ok: true, value: { schema_version: 1, presets: value.records.map(({ name, text }) => ({ name, text })) } };
+        const { records, errors } = loadCustomRecords();
+        if (errors.length) return { ok: false, reason: "records_unreadable" };
+        if (records.length > backupRows) return { ok: false, reason: "backup_too_large" };
+        const value = { schema_version: 1, presets: records.map(({ name, text }) => ({ name, text })) };
+        const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json;charset=utf-8" });
+        if (blob.size > backupBytes) return { ok: false, reason: "backup_too_large" };
+        return { ok: true, value, blob };
     }
 
     function appRoot() { return typeof gradioApp === "function" ? gradioApp() : document; }
@@ -579,8 +618,13 @@
     }
 
     function selectedGenerationPrompt() {
-        if (!ready || !catalog || state.enabled !== true) return null;
-        const effect = composeEffect(catalog, state);
+        if (!ready || !catalog) return null;
+        // Picker messages can arrive after the click. Use the committed snapshot,
+        // including text deferred by IME, before the queue starts waiting.
+        if (readStoredState({ readOnly: true })) { detachMissingCustom(); renderAll(); }
+        const selected = snapshot().state;
+        if (!selected.enabled) return null;
+        const effect = composeEffect(catalog, selected);
         return effect.insertable ? effect.preview : null;
     }
 
@@ -743,7 +787,8 @@
             records_unreadable: "Some Custom records cannot be read. They were preserved. Copy your draft; repair the browser storage before saving.",
             state_unreadable: "Stored UI state could not be read and was preserved. This page keeps edits in memory.", session_storage: "Session storage is unavailable. Reconnection after reload may be unavailable.",
             custom_saved: "Custom preset saved.", custom_loaded: "Custom preset loaded.", custom_deleted: "Saved preset deleted; draft kept.", choose_saved: "Choose a saved preset.",
-            import_too_large: "Import files must be at most 2 MiB.", import_invalid: "Use an array of name/text records or schema_version 1, with at most 500 presets.",
+            import_too_large: "The file exceeds 16 MiB for backups or 2 MiB for arrays.", import_invalid: "Use a schema_version 1 backup (up to 50,000 presets) or a name/text array (up to 500).",
+            backup_too_large: "Backup exceeds 16 MiB or 50,000 presets. No file was exported.",
             import_review: "Import preview", import_ready: "Ready", import_rejected: "Rejected", import_confirm: "Add these presets", cancel: "Cancel", imported: "Imported", remaining: "Not saved", renamed: "renamed",
             export_done: "Custom presets exported.", copied: "Copied.", copy_failed: "Clipboard unavailable. Select and copy the text directly.",
             reconnect: "Reconnect", connecting: "Connecting to the original WebUI…", connected: "Connected to the original WebUI.", sending: "Sending…",
@@ -775,7 +820,8 @@
             records_unreadable: "読み込めないカスタムがあります。元データは保持しています。本文をコピーし、保存領域を確認してください。",
             state_unreadable: "保存済みの表示状態を読めないため保持しました。この画面の編集はメモリー上で続けられます。", session_storage: "セッション保存を使えません。再読み込み後に再接続できない場合があります。",
             custom_saved: "カスタムを保存しました。", custom_loaded: "カスタムを読み込みました。", custom_deleted: "保存済みプリセットを削除しました。編集中の本文は保持しています。", choose_saved: "保存済みプリセットを選択してください。",
-            import_too_large: "取り込みは2MiB以内です。", import_invalid: "名前・本文の配列、またはschema_version 1のJSONを指定してください。上限500件です。",
+            import_too_large: "バックアップは16MiB、配列形式は2MiBまで取り込めます。", import_invalid: "専用のバックアップ（最大50,000件）か、名前と本文の配列（最大500件）を指定してください。",
+            backup_too_large: "16MiBまたは50,000件の上限を超えたため、バックアップを書き出せませんでした。",
             import_review: "取り込み内容の確認", import_ready: "追加予定", import_rejected: "取り込み不可", import_confirm: "この内容を追加", cancel: "キャンセル", imported: "保存済み", remaining: "未保存", renamed: "改名",
             export_done: "カスタムを書き出しました。", copied: "コピーしました。", copy_failed: "クリップボードを使えません。本文を選択してコピーしてください。",
             reconnect: "再接続", connecting: "元のWebUIへ接続中…", connected: "元のWebUIに接続しました。", sending: "送信中…",
@@ -1071,7 +1117,7 @@
         const file = event.target.files?.[0];
         if (!file) return;
         try {
-            if (file.size > 2097152) { setStatus("import_too_large"); return; }
+            if (file.size > backupBytes) { setStatus("import_too_large"); return; }
             const result = planImport(JSON.parse(await file.text()), file.size);
             if (!result.ok) { setStatus(result.reason); return; }
             view.importPlan = result.plan;
@@ -1148,8 +1194,7 @@
         } else if (action === "export") {
             const result = exportCustomPresets();
             if (!result.ok) { setStatus(result.reason); return; }
-            const blob = new Blob([JSON.stringify(result.value, null, 2)], { type: "application/json;charset=utf-8" });
-            const url = URL.createObjectURL(blob), anchor = document.createElement("a");
+            const url = URL.createObjectURL(result.blob), anchor = document.createElement("a");
             anchor.href = url; anchor.download = "prompt-effect-custom.json"; anchor.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000); setStatus("export_done");
         } else if (action === "close") closeDrawer();
