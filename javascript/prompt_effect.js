@@ -470,7 +470,30 @@
     function appRoot() { return typeof gradioApp === "function" ? gradioApp() : document; }
     // Compose only the outgoing Positive argument. Both native and queued Generate use it.
     const wrappedSubmits = new WeakSet();
+    const nativeTasks = new Set();
+    let pendingQueues = 0;
     let insideQueueSubmit = false;
+
+    function finishQueueSubmit() {
+        if (--pendingQueues === 0) nativeTasks.clear();
+    }
+
+    function submitQueued(invoke, apply) {
+        pendingQueues++;
+        let result;
+        // Old queues delegate to queue.submit synchronously. Release this guard
+        // before awaiting any job so another click can start immediately.
+        insideQueueSubmit = true;
+        try { result = invoke(); }
+        catch (error) { finishQueueSubmit(); throw error; }
+        finally { insideQueueSubmit = false; }
+        if (typeof result?.then === "function") {
+            return Promise.resolve(result).then(apply).finally(finishQueueSubmit);
+        }
+        try { return apply(result); }
+        finally { finishQueueSubmit(); }
+    }
+
     function installGenerationPrompt() {
         if (isStandalone) return;
 
@@ -479,31 +502,27 @@
             if (typeof submit !== "function" || wrappedSubmits.has(submit)) return;
             const queued = owner !== window;
             owner[name] = function (...args) {
-                // Older selection routes call queue.submit synchronously. Only the
-                // outer route should compose. Never hold this guard across a Promise.
                 if (queued && insideQueueSubmit) return submit.apply(this, args);
-                const input = appRoot().querySelector("#" + target + "_prompt textarea");
                 // Gallery upscale also calls submit(), with a different argument layout.
                 const prompt = positive(args);
-                const selection = typeof prompt === "string" && prompt === input?.value
-                    ? selectedGenerationPrompt() : null;
-                let result;
-                if (queued) insideQueueSubmit = true;
-                try { result = submit.apply(this, args); }
-                finally { if (queued) insideQueueSubmit = false; }
-                if (!selection) return result;
+                const matches = typeof prompt === "string"
+                    && prompt === appRoot().querySelector("#" + target + "_prompt textarea")?.value;
+                const selection = matches ? selectedGenerationPrompt() : null;
+                const native = !queued && target === "txt2img" && matches && pendingQueues > 0;
                 const apply = values => {
-                    if (Array.isArray(values) && typeof values[index] === "string") {
-                        // Queue OFF may have delegated to native submit while waiting for
-                        // options. Keep its edit, or use the click-time effect if the
-                        // field has since changed and native submit skipped this prompt.
-                        if (queued && values[index] !== prompt && !String(values[0]).startsWith("fq:")) return values;
-                        const outgoing = values.slice();
-                        outgoing[index] = appendSelectedPrompt(values[index], selection);
-                        return outgoing;
-                    }
-                    return values;
+                    if (!Array.isArray(values) || typeof values[index] !== "string") return values;
+                    // Queue OFF keeps the native task ID even when a second
+                    // extension edits Positive or the user changes it again.
+                    if (native && pendingQueues) nativeTasks.add(values[0]);
+                    if (queued && nativeTasks.delete(values[0])) return values;
+                    if (!selection) return values;
+                    const outgoing = values.slice();
+                    outgoing[index] = appendSelectedPrompt(values[index], selection);
+                    return outgoing;
                 };
+                if (queued) return submitQueued(() => submit.apply(this, args), apply);
+                const result = submit.apply(this, args);
+                if (!selection && !native) return result;
                 return typeof result?.then === "function" ? result.then(apply) : apply(result);
             };
             wrappedSubmits.add(owner[name]);
@@ -525,9 +544,19 @@
     }
 
     function containsPromptSegment(prompt, text) {
-        const segments = value => value.split(/[,\r\n]+/).map(part => part.trim()).filter(Boolean);
-        const selected = segments(text).join("\n");
-        return Boolean(selected) && ("\n" + segments(prompt).join("\n") + "\n").includes("\n" + selected + "\n");
+        const normalize = value => value.split(/[,\r\n]+/).map(part => part.trim()).filter(Boolean).join("\n");
+        const selected = normalize(text);
+        if (!selected) return false;
+        // Insert keeps existing whitespace on either side. Match the entire
+        // literal phrase at those boundaries, never part of a longer word.
+        const value = normalize(prompt);
+        for (let start = value.indexOf(selected); start !== -1; start = value.indexOf(selected, start + 1)) {
+            const end = start + selected.length;
+            if ((start === 0 || /\s/.test(value[start - 1])) && (end === value.length || /\s/.test(value[end]))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     function selectedGenerationPrompt() {

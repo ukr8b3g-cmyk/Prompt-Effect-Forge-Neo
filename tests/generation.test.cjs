@@ -47,6 +47,33 @@ test("Insert remains editable and Generate does not duplicate the inserted effec
     assert.equal(textarea.value, inserted);
 });
 
+for (const target of ["txt2img", "img2img"]) {
+    test(`${target}: Insert at whitespace and selection boundaries leaves exactly one effect on Generate`, async () => {
+        const page = host();
+        const { api, inputs, context } = page;
+        const input = inputs[target];
+        const text = "warm sky, (haze:1.2)\n朝の光";
+        api.commit({ enabled: true, customDraft: text });
+        const generate = async () => target === "txt2img"
+            ? context.submit(null, input.value)[1]
+            : (await context.submit_img2img(null, null, input.value))[2];
+        for (const space of [" ", "　", "\t", "  ", "\n", ", "]) {
+            for (const after of ["", " near water"]) {
+                const before = "forest" + space;
+                input.value = before + "old" + after;
+                input.setSelectionRange(before.length, before.length + 3);
+                api.requestInsert(target);
+                const inserted = before + text + after;
+                assert.equal(input.value, inserted);
+                const changes = input.updates;
+                assert.equal(await generate(), inserted);
+                assert.equal(input.value, inserted);
+                assert.equal(input.updates, changes);
+            }
+        }
+    });
+}
+
 function queueHost(queue) {
     const page = createHub().page();
     page.context.submit = (id, ...args) => ["task(native)", ...args];
@@ -56,6 +83,32 @@ function queueHost(queue) {
     page.api.installGenerationPrompt();
     return page;
 }
+
+test("queue respects a space-joined Insert but still applies edited or partial effects", async () => {
+    const queue = {
+        submitSnapshot(n, ...args) { return this.submitWithSelection(n, 0, args); },
+        async submitWithSelection(n, count, args) { return ["fq:a:b", ...args.slice(1, n + count)]; },
+    };
+    const { api, inputs, context } = queueHost(queue);
+    const field = inputs.txt2img;
+    for (const prefix of ["forest ", "forest　", "forest\t"]) {
+        field.value = prefix;
+        field.setSelectionRange(prefix.length, prefix.length);
+        api.requestInsert("txt2img");
+        const wanted = prefix + "warm sky";
+        assert.equal((await queue.submitSnapshot(2, null, field.value))[1], wanted);
+        const result = await queue.submitWithSelection(2, 1, [null, field.value, "model"]);
+        assert.deepEqual(Array.from(result), ["fq:a:b", wanted, "model"]);
+    }
+    for (const similar of ["lukewarm sky", "warm skylight", "warm sky_blue", "(warm sky:0.7)", "warm air"]) {
+        field.value = similar;
+        assert.equal(context.submit(null, similar)[1], similar + "\nwarm sky");
+    }
+    field.value = "lukewarm sky, forest warm sky";
+    assert.equal(context.submit(null, field.value)[1], field.value);
+    api.commit({ customDraft: "new effect" });
+    assert.equal(context.submit(null, field.value)[1], field.value + "\nnew effect");
+});
 
 test("snapshot and selection routes change only outgoing Positive, once, at click time", async () => {
     const calls = [];
@@ -145,4 +198,42 @@ test("Queue OFF delegates to native without appending a second selection", async
     const edited = queue.submitWithSelection(2, 1, [null, "forest", "model"]);
     page.inputs.txt2img.value = "later";
     assert.deepEqual(Array.from(await edited), ["task(native)", "forest\nnative effect", "model"]);
+});
+
+test("another extension editing a deferred Queue OFF result does not hide the effect", async () => {
+    const queue = { async submitWithSelection(n, extra, args) {
+        await Promise.resolve();
+        const values = page.context.submit(...args.slice(0, n));
+        values[1] += ", lake, trees";
+        return [...values, ...args.slice(n, n + extra)];
+    } };
+    const page = queueHost(queue);
+    const result = queue.submitWithSelection(2, 1, [null, "forest", "model"]);
+    page.inputs.txt2img.value = "later";
+    assert.deepEqual(Array.from(await result), ["task(native)", "forest, lake, trees\nwarm sky", "model"]);
+});
+
+test("Queue OFF follows the actual native call even if Positive changes again before completion", async () => {
+    let dispatch;
+    const queue = { submitWithSelection(n, count, args) {
+        return new Promise(resolve => {
+            dispatch = () => {
+                const values = page.context.submit(...args.slice(0, n));
+                resolve([values[0], values[1] + ", lake", ...args.slice(n, n + count)]);
+            };
+        });
+    } };
+    const page = queueHost(queue);
+    for (const match of [true, false]) {
+        const field = page.inputs.txt2img;
+        field.value = "forest";
+        page.api.commit({ customDraft: "old light" });
+        const pending = queue.submitWithSelection(2, 1, [null, "forest", "model"]);
+        page.api.commit({ customDraft: "new light" });
+        field.value = match ? "forest" : "later";
+        dispatch();
+        field.value = match ? "later" : "forest";
+        const expected = match ? "forest\nnew light, lake" : "forest, lake\nold light";
+        assert.deepEqual(Array.from(await pending), ["task(native)", expected, "model"]);
+    }
 });
