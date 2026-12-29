@@ -303,32 +303,39 @@
         return value && Number.isSafeInteger(value.counter) && value.counter >= 0 && typeof value.actor === "string" && value.actor.length > 0 && value.actor.length <= 200;
     }
     function compareRevision(a, b) { return a.counter - b.counter || (a.actor < b.actor ? -1 : a.actor > b.actor ? 1 : 0); }
-    function snapshot() { return { schema_version: 1, state: { ...state }, revision: { ...revision }, controlRevisions:{enabled:{...controlRevisions.enabled},styleBoost:{...controlRevisions.styleBoost}} }; }
+    function currentControls() {
+        return { enabled: state.enabled, styleBoost: state.styleBoost, styleBoostLast: state.styleBoostLast };
+    }
+    function snapshot() {
+        // During composition only the visible editor defers a remote update.
+        // A control click must still save and relay the latest committed text.
+        const pending = deferredState && compareRevision(deferredState.revision, revision) > 0;
+        return {
+            schema_version: 1,
+            state: pending ? { ...normalizeState(deferredState.state), ...currentControls() } : { ...state },
+            revision: { ...(pending ? deferredState.revision : revision) },
+            controlRevisions: { enabled: { ...controlRevisions.enabled }, styleBoost: { ...controlRevisions.styleBoost } },
+        };
+    }
     function controlRevision(value, field) { return validRevision(value.controlRevisions?.[field]) ? value.controlRevisions[field] : value.revision; }
     function writeJSON(key, value) {
         try { localStorage.setItem(key, JSON.stringify(value)); return true; }
         catch { persistenceWarning = "storage_failed"; return false; }
     }
-    function readStoredControls() {
+    function readStoredState() {
         if (!stateWritable) return;
         try {
             const raw = localStorage.getItem(keys.state);
-            if (raw) {
-                const old = JSON.parse(raw);
-                if (old.schema_version !== 1 || !validRevision(old.revision) || !old.state) throw new Error("state_schema");
-                const saved=normalizeState(old.state),controls={};
-                for(const field of ['enabled','styleBoost']){
-                    const previous=controlRevision(old,field);
-                    if(compareRevision(previous,controlRevisions[field])>0){
-                        controls[field]=saved[field];if(field==='styleBoost')controls.styleBoostLast=saved.styleBoostLast;
-                        controlRevisions[field]={...previous};clock=Math.max(clock,previous.counter);
-                    }
-                }
-                state=normalizeState({...state,...controls});
-            }
-        } catch { stateWritable = false; persistenceWarning = "state_unreadable"; return; }
+            if (!raw) return;
+            const saved = JSON.parse(raw);
+            if (saved.schema_version !== 1 || !validRevision(saved.revision) || !saved.state) throw new Error("state_schema");
+            mergeState(saved);
+        } catch { stateWritable = false; persistenceWarning = "state_unreadable"; }
     }
-    function persistState() { readStoredControls(); if(stateWritable)writeJSON(keys.state,snapshot()); }
+    function persistState() {
+        readStoredState();
+        if (stateWritable) writeJSON(keys.state, snapshot());
+    }
     function restore() {
         Object.keys(galleryOptions).forEach(restoreGalleryPreference);
         if (!isStandalone) {
@@ -355,37 +362,49 @@
         } catch { prefsWritable = false; persistenceWarning = "state_unreadable"; }
     }
     function commit(change) {
-        // A resumed tab may have missed notifications. Read durable control
-        // clocks before assigning a new explicit intent, so a click is not lost.
-        readStoredControls();
+        // Merge missed notifications before editing. Controls have their own
+        // clocks; a toggle must never advance the revision of an older draft.
+        readStoredState();
         state = normalizeState({ ...state, ...change });
-        revision = { counter: Math.min(Number.MAX_SAFE_INTEGER, ++clock), actor: instanceId };
-        for(const field of ['enabled','styleBoost'])if(Object.hasOwn(change,field))controlRevisions[field]={...revision};
+        const next = { counter: Math.min(Number.MAX_SAFE_INTEGER, ++clock), actor: instanceId };
+        for (const field of Object.keys(change)) {
+            if (Object.hasOwn(controlRevisions, field)) controlRevisions[field] = next;
+            else revision = next;
+        }
         if (Object.hasOwn(change, "enabled")) writeJSON(keys.enabled, state.enabled);
         persistState();
         transport.broadcast({ type: "state", snapshot: snapshot() });
         renderAll();
     }
-    function receiveState(value, force = false) {
-        if (value?.schema_version !== 1 || !value.state || !validRevision(value.revision)) return;
+    function mergeState(value, force = false) {
         clock = Math.max(clock, value.revision.counter);
-        const incoming=normalizeState(value.state),newer=force || compareRevision(value.revision,revision)>0;
-        const controls={enabled:state.enabled,styleBoost:state.styleBoost,styleBoostLast:state.styleBoostLast};
-        let controlsChanged=false;
-        for(const field of ['enabled','styleBoost']){
-            const next=controlRevision(value,field);clock=Math.max(clock,next.counter);
-            if(force || compareRevision(next,controlRevisions[field])>0){
-                controls[field]=incoming[field];if(field==='styleBoost')controls.styleBoostLast=incoming.styleBoostLast;
-                controlRevisions[field]={...next};controlsChanged=true;
+        const incoming = normalizeState(value.state);
+        const newer = force || compareRevision(value.revision, revision) > 0;
+        const controls = currentControls();
+        let controlsChanged = false;
+        for (const field of Object.keys(controlRevisions)) {
+            const next = controlRevision(value, field);
+            clock = Math.max(clock, next.counter);
+            if (force || compareRevision(next, controlRevisions[field]) > 0) {
+                controls[field] = incoming[field];
+                if (field === "styleBoost") controls.styleBoostLast = incoming.styleBoostLast;
+                controlRevisions[field] = { ...next };
+                controlsChanged = true;
             }
         }
         if (composing && newer) {
             if (!deferredState || compareRevision(value.revision, deferredState.revision) > 0) deferredState = value;
-            if(controlsChanged){state=normalizeState({...state,...controls});persistState();renderAll();}
-            return;
+            if (controlsChanged) state = { ...state, ...controls };
+            return controlsChanged;
         }
-        if(!newer && !controlsChanged)return;
-        state = normalizeState({...(newer?incoming:state),...controls});if(newer)revision={...value.revision};
+        if (!newer && !controlsChanged) return false;
+        state = { ...(newer ? incoming : state), ...controls };
+        if (newer) revision = { ...value.revision };
+        return true;
+    }
+    function receiveState(value, force = false) {
+        if (value?.schema_version !== 1 || !value.state || !validRevision(value.revision)) return;
+        if (!mergeState(value, force)) return;
         detachMissingCustom(); persistState(); renderAll();
     }
 

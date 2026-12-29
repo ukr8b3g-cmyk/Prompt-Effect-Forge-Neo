@@ -45,6 +45,63 @@ test('control update applies during IME composition while text snapshot is defer
     const h=createHub(),a=h.page({session:'s'}),b=h.page({session:'s'});a.api.composeStart();b.api.commit({enabled:false,customDraft:'remote draft'});
     assert.equal(a.api.state.enabled,false);assert.equal(a.api.state.customDraft,'');a.api.composeEnd();assert.equal(a.api.state.customDraft,'remote draft');assert.equal(a.api.state.enabled,false);
 });
+for (const bcFailure of [false, true]) for (const reverse of [false, true]) {
+    test(`linked draft survives concurrent toggles, storageOnly=${bcFailure} reverse=${reverse}`, () => {
+        const hub = createHub(), host = hub.page({ session: 'original', bcFailure });
+        host.api.commit({ enabled: true, mode: 'Custom', customDraft: 'previous' });
+        const picker = hub.page({ hash: '#prompt-effect-forge-neo?host=original&page=' + host.api.instanceId, bcFailure });
+        picker.api.reconnectHost(); hub.advance(350);
+        assert.ok(picker.api.connected);
+        // When counters tie, the control writer used to win on actor ordering.
+        const [editor, controls] = [host.api, picker.api].sort((a, b) => a.instanceId < b.instanceId ? -1 : 1);
+        for (const draft of ['新規の下書き\n薄青い光', '']) {
+            hub.hold();
+            editor.commit({ customDraft: draft, customName: '作業中' });
+            controls.commit({ enabled: false });
+            controls.commit({ styleBoost: 'Anime' });
+            const saved = JSON.parse(hub.entries.get(editor.keys.state)).state;
+            assert.equal(saved.customDraft, draft);
+            hub.flush(reverse);
+            for (const api of [editor, controls]) {
+                assert.equal(api.state.customDraft, draft);
+                assert.equal(api.state.customName, '作業中');
+                assert.equal(api.state.enabled, false);
+                assert.equal(api.state.styleBoost, 'Anime');
+            }
+        }
+        assert.equal(hub.page({ session: 'original' }).api.state.customDraft, '');
+    });
+}
+
+test('while a draft is deferred for composition, durable text survives control writes and reload', () => {
+    const h = createHub(), a = h.page({ session: 'original' }).api, b = h.page({ session: 'original' }).api;
+    a.composeStart();
+    b.commit({ customDraft: '確定済み', enabled: true });
+    assert.equal(a.state.customDraft, '');
+    a.commit({ styleBoost: 'Photo' });
+    assert.equal(a.state.customDraft, '');
+    assert.equal(h.page({ session: 'original' }).api.state.customDraft, '確定済み');
+    a.composeEnd();
+    assert.equal(a.state.customDraft, '確定済み');
+    assert.equal(a.state.styleBoost, 'Photo');
+});
+
+test('a delayed control-only snapshot cannot replace the draft even without a storage read', () => {
+    const h = createHub(), a = h.page({ session: 's' }), b = h.page({ session: 's' });
+    a.api.commit({ mode: 'Custom', customDraft: 'old' });
+    h.hold();
+    a.api.commit({ customDraft: 'edited' });
+    b.control.storageFailure = true;
+    b.api.commit({ enabled: true });
+    b.api.commit({ styleBoost: 'Anime' });
+    h.flush(true);
+    for (const p of [a, b]) {
+        assert.equal(p.api.state.customDraft, 'edited');
+        assert.equal(p.api.state.enabled, true);
+        assert.equal(p.api.state.styleBoost, 'Anime');
+    }
+});
+
 test('legacy state restores independent master and active Boost; old default OFF remains OFF',()=>{
     const h=createHub(),a=h.page({session:'s'});for(const style of ['','Photo','Anime']){
         h.entries.set(a.api.keys.state,JSON.stringify({schema_version:1,state:{enabled:false,styleBoost:style},revision:{counter:3,actor:'old'}}));
